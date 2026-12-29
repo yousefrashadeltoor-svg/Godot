@@ -175,7 +175,7 @@ jobs:
           {
             echo "## Public standalone HTML download"
             echo ""
-            echo "- **Direct public download:** https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/Molten-Aim-25-Standalone.html"
+            echo "- **Direct public download:** https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/index.html"
             echo "- Anyone can open the link and download the file without signing in."
             echo "- Open the downloaded HTML file in a modern browser."
             echo "- The exported game engine, WebAssembly binaries, project data and worklet scripts are embedded into this HTML."
