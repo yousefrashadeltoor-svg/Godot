@@ -7,8 +7,6 @@ on:
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
 env:
   GODOT: 4.4.1
@@ -63,7 +61,7 @@ jobs:
           progressive_web_app/enabled=false
           CFG
           mkdir -p build
-          ./godot --headless --path game/src --import || true
+          ./godot --headless --path game/src --import
           ./godot --headless --path game/src --export-release "Web" "$PWD/build/index.html"
           test -s build/index.pck && test -s build/index.wasm
           ls -lh build
@@ -156,25 +154,18 @@ jobs:
         with:
           name: molten-aim-single-html
           path: site/index.html
+          if-no-files-found: error
+          retention-days: 30
+          compression-level: 0
 
-      - name: Upload to temporary file host (72 hours)
-        continue-on-error: true
+      - name: Write local download instructions
         run: |
-          cp site/index.html molten-aim.html
-          URL=$(curl -fsS -F reqtype=fileupload -F time=72h -F fileToUpload=@molten-aim.html https://litterbox.catbox.moe/resources/internals/api.php)
-          echo "Temporary file link: $URL" | tee -a "$GITHUB_STEP_SUMMARY"
+          {
+            echo "## Standalone HTML build"
+            echo ""
+            echo "- Download the `molten-aim-single-html` artifact from this workflow run."
+            echo "- Extract the ZIP and open `index.html` in a modern browser."
+            echo "- The exported game engine, WebAssembly binaries, project data and worklet scripts are embedded into this HTML."
+            echo "- This artifact is intended to run locally without GitHub Pages or a separate game server."
+          } >> "$GITHUB_STEP_SUMMARY"
 
-      - uses: actions/upload-pages-artifact@v3
-        with:
-          path: site
-
-  deploy:
-    needs: build
-    runs-on: ubuntu-latest
-    environment:
-      name: github-pages
-      url: ${{ steps.pages.outputs.page_url }}
-    steps:
-      - id: pages
-        uses: actions/deploy-pages@v4
-      - run: echo "GitHub Pages link - ${{ steps.pages.outputs.page_url }}" >> "$GITHUB_STEP_SUMMARY"
