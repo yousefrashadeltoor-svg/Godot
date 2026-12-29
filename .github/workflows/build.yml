@@ -6,7 +6,7 @@ on:
     branches: [main]
 
 permissions:
-  contents: read
+  contents: write
 
 env:
   GODOT: 4.4.1
@@ -158,14 +158,27 @@ jobs:
           retention-days: 30
           compression-level: 0
 
+      - name: Publish a public GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="web-build-${GITHUB_RUN_NUMBER}-${GITHUB_RUN_ATTEMPT}"
+          gh release create "$TAG" "site/index.html" \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "Molten Aim 25 — Standalone HTML build #${GITHUB_RUN_NUMBER}" \
+            --notes "Standalone single-file HTML export. Download the HTML asset and open it in a modern browser. The game engine, WebAssembly, project data and worklet scripts are embedded in the file." \
+            --target "$GITHUB_SHA" \
+            --latest
+
       - name: Write local download instructions
         run: |
           {
-            echo "## Standalone HTML build"
+            echo "## Public standalone HTML download"
             echo ""
-            echo "- Download the `molten-aim-single-html` artifact from this workflow run."
-            echo "- Extract the ZIP and open `index.html` in a modern browser."
+            echo "- **Direct public download:** https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/Molten-Aim-25-Standalone.html"
+            echo "- Anyone can open the link and download the file without signing in."
+            echo "- Open the downloaded HTML file in a modern browser."
             echo "- The exported game engine, WebAssembly binaries, project data and worklet scripts are embedded into this HTML."
-            echo "- This artifact is intended to run locally without GitHub Pages or a separate game server."
+            echo "- The Actions artifact is also retained as a 30-day backup."
           } >> "$GITHUB_STEP_SUMMARY"
 
