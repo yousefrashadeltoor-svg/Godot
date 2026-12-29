@@ -1,0 +1,180 @@
+name: Build Molten Aim single HTML
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+env:
+  GODOT: 4.4.1
+  COMMIT: f76396836206d75085dd295b3fab8075b3600d04
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Download the original game source
+        run: |
+          curl -fL -o game.zip "https://github.com/goblimos/Molten-Aim-25/archive/$COMMIT.zip"
+          unzip -q game.zip
+          mv "Molten-Aim-25-$COMMIT" game
+
+      - name: Check Terrain3D web library
+        run: |
+          ls -l game/src/addons/terrain_3d/bin
+          test -f game/src/addons/terrain_3d/bin/libterrain.web.release.wasm32.wasm || { echo "::error::Terrain3D web library is missing from the source"; exit 1; }
+
+      - name: Install Godot and export templates
+        run: |
+          BASE="https://github.com/godotengine/godot/releases/download/$GODOT-stable"
+          curl -fL -o godot.zip "$BASE/Godot_v$GODOT-stable_linux.x86_64.zip"
+          curl -fL -o templates.tpz "$BASE/Godot_v$GODOT-stable_export_templates.tpz"
+          unzip -q godot.zip
+          mv "Godot_v$GODOT-stable_linux.x86_64" godot
+          DEST="$HOME/.local/share/godot/export_templates/$GODOT.stable"
+          mkdir -p "$DEST"
+          unzip -q -j templates.tpz 'templates/web_*' templates/version.txt -d "$DEST"
+
+      - name: Export for Web (single thread, GDExtension enabled)
+        run: |
+          cat > game/src/export_presets.cfg <<'CFG'
+          [preset.0]
+          name="Web"
+          platform="Web"
+          runnable=true
+          export_filter="all_resources"
+          include_filter=""
+          exclude_filter=""
+          export_path="../../build/index.html"
+
+          [preset.0.options]
+          variant/extensions_support=true
+          variant/thread_support=false
+          vram_texture_compression/for_desktop=true
+          vram_texture_compression/for_mobile=false
+          html/canvas_resize_policy=2
+          html/focus_canvas_on_start=true
+          progressive_web_app/enabled=false
+          CFG
+          mkdir -p build
+          ./godot --headless --path game/src --import || true
+          ./godot --headless --path game/src --export-release "Web" "$PWD/build/index.html"
+          test -s build/index.pck && test -s build/index.wasm
+          ls -lh build
+
+      - name: Pack everything into one HTML file
+        run: |
+          cat > pack.py <<'PY'
+          import base64, gzip, json, pathlib, re
+
+          build = pathlib.Path("build")
+          html = (build / "index.html").read_text(encoding="utf-8")
+
+          def safe(js):
+              return js.replace("</script", "<\\/script")
+
+          tags, manifest = [], {}
+          binaries = sorted(build.glob("*.wasm")) + [build / "index.pck"]
+          for number, path in enumerate(binaries):
+              raw = path.read_bytes()
+              packed = base64.b64encode(gzip.compress(raw, 9)).decode()
+              step = 4 * 1024 * 1024
+              ids = []
+              for i in range(0, len(packed), step):
+                  ident = f"d{number}_{len(ids)}"
+                  ids.append(ident)
+                  tags.append(f'<script type="application/octet-stream" id="{ident}">{packed[i:i+step]}</script>')
+              kind = "application/wasm" if path.suffix == ".wasm" else "application/octet-stream"
+              manifest[path.name] = {"ids": ids, "size": len(raw), "type": kind}
+
+          worklets = {p.name: p.read_text(encoding="utf-8") for p in build.glob("*.worklet.js")}
+
+          loader = """
+          (() => {
+            const files = __MANIFEST__;
+            const worklets = __WORKLETS__;
+            const cache = {};
+            const base = (u) => String(u && u.url ? u.url : u).split(/[?#]/)[0].split('/').pop();
+            const realFetch = window.fetch.bind(window);
+            function blobFor(name) {
+              if (!cache[name]) {
+                const parts = files[name].ids.map((id) => {
+                  const el = document.getElementById(id);
+                  const bin = atob(el.textContent);
+                  const out = new Uint8Array(bin.length);
+                  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+                  el.remove();
+                  return out;
+                });
+                cache[name] = new Blob(parts);
+              }
+              return cache[name];
+            }
+            window.fetch = (input, init) => {
+              const name = base(input);
+              if (!Object.prototype.hasOwnProperty.call(files, name)) return realFetch(input, init);
+              const stream = blobFor(name).stream().pipeThrough(new DecompressionStream('gzip'));
+              return Promise.resolve(new Response(stream, { headers: {
+                'Content-Type': files[name].type, 'Content-Length': String(files[name].size) } }));
+            };
+            if (window.AudioWorklet) {
+              const add = AudioWorklet.prototype.addModule;
+              AudioWorklet.prototype.addModule = function (url, options) {
+                const code = worklets[base(url)];
+                if (code) url = URL.createObjectURL(new Blob([code], { type: 'text/javascript' }));
+                return add.call(this, url, options);
+              };
+            }
+          })();
+          """
+          loader = loader.replace("__MANIFEST__", json.dumps(manifest)).replace("__WORKLETS__", json.dumps(worklets))
+
+          engine = (build / "index.js").read_text(encoding="utf-8")
+          block = "\n".join(tags) + f"\n<script>{safe(loader)}</script>\n<script>{safe(engine)}</script>"
+          html, count = re.subn(r'<script src="index\.js"></script>', lambda m: block, html)
+          assert count == 1, "Could not find index.js tag in the exported HTML"
+
+          for png in build.glob("*.png"):
+              uri = "data:image/png;base64," + base64.b64encode(png.read_bytes()).decode()
+              html = html.replace(f'"{png.name}"', f'"{uri}"')
+
+          pathlib.Path("site").mkdir(exist_ok=True)
+          out = pathlib.Path("site/index.html")
+          out.write_text(html, encoding="utf-8")
+          print(f"Single HTML size: {out.stat().st_size / 1e6:.1f} MB")
+          PY
+          python3 pack.py
+
+      - name: Save the HTML as an artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: molten-aim-single-html
+          path: site/index.html
+
+      - name: Upload to temporary file host (72 hours)
+        continue-on-error: true
+        run: |
+          cp site/index.html molten-aim.html
+          URL=$(curl -fsS -F reqtype=fileupload -F time=72h -F fileToUpload=@molten-aim.html https://litterbox.catbox.moe/resources/internals/api.php)
+          echo "Temporary file link: $URL" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.pages.outputs.page_url }}
+    steps:
+      - id: pages
+        uses: actions/deploy-pages@v4
+      - run: echo "GitHub Pages link - ${{ steps.pages.outputs.page_url }}" >> "$GITHUB_STEP_SUMMARY"
